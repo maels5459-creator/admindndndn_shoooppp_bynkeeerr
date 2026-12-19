@@ -261,7 +261,7 @@
   <!-- АДМИНКА -->
   <div class="view" id="view-admin">
     <div class="pv-header">
-      <span class="pv-back" style="opacity:.5; pointer-events:none;">Админ-панель БУНКЕР</span>
+      <button class="pv-back" onclick="location.href='https://maels5459-creator.github.io/bunker_shop/'">← На сайт</button>
       <div class="pv-title-top">Админ-панель</div>
     </div>
     <div class="pv-content">
@@ -845,8 +845,21 @@
 
     const ADMIN_LOGIN = 'Bynker_4004';
     const DEFAULT_ADMIN_PASS = 'byn222@999';
-    function _getAdminPass() { try { return localStorage.getItem('bunker_admin_pass') || DEFAULT_ADMIN_PASS; } catch (e) { return DEFAULT_ADMIN_PASS; } }
+    function _localPass() { try { return localStorage.getItem('bunker_admin_pass') || DEFAULT_ADMIN_PASS; } catch (e) { return DEFAULT_ADMIN_PASS; } }
+    function _sessionOk() { try { return localStorage.getItem('bunker_admin_session') === '1'; } catch (e) { return false; } }
+    function _sessionSet(v) { try { v ? localStorage.setItem('bunker_admin_session', '1') : localStorage.removeItem('bunker_admin_session'); } catch (e) {} }
     let _loginFails = 0, _loginLockUntil = 0, _loginBusy = false;
+
+    async function _sha(t) { const b = new TextEncoder().encode('bunker-salt:' + t); const h = await crypto.subtle.digest('SHA-256', b); return Array.from(new Uint8Array(h)).map(x => x.toString(16).padStart(2, '0')).join(''); }
+
+    // Пароль хранится в базе (settings/admin.passHash) — сменил на одном устройстве, работает на всех
+    async function _verifyPass(p) {
+      try {
+        const r = await window._adminVerifyPass(p);
+        if (typeof r === 'boolean') return r;
+      } catch (e) {}
+      return p === _localPass();
+    }
 
     function _loginMsg(text) {
       const el = document.getElementById('login-error');
@@ -863,7 +876,7 @@
       setTimeout(() => { const p = document.getElementById('admin-pass-field'); if (p) p.focus(); }, 200);
     }
 
-    function checkAdminLogin() {
+    async function checkAdminLogin() {
       if (_loginBusy) return;
       if (Date.now() < _loginLockUntil) {
         _loginMsg("Слишком много попыток. Подождите " + Math.ceil((_loginLockUntil - Date.now()) / 1000) + " сек.");
@@ -877,10 +890,11 @@
 
       _loginBusy = true;
       try {
-        if (login === ADMIN_LOGIN && pass === _getAdminPass()) {
+        if (login === ADMIN_LOGIN && await _verifyPass(pass)) {
           _loginFails = 0; _loginLockUntil = 0;
           _loginMsg('');
           li.value = ''; pi.value = '';
+          _sessionSet(true);
           setAdminMode(true);
           return;
         }
@@ -904,7 +918,7 @@
     function setAdminMode(isAdmin) {
       State.isAdmin = isAdmin;
       if (isAdmin) { closeModalBtn('modal-admin-login'); switchView('view-admin'); }
-      else { switchView('view-main'); showAdminLogin(); }
+      else { _sessionSet(false); switchView('view-main'); showAdminLogin(); }
       renderMainScreen(); if (window.renderFeed) renderFeed();
     }
 
@@ -918,19 +932,26 @@
       setTimeout(() => document.getElementById('cps-current-pass').focus(), 150);
     }
 
-    function submitChangePassword() {
+    async function submitChangePassword() {
       const cur = document.getElementById('cps-current-pass').value;
       const np = document.getElementById('cps-new-pass').value.trim();
       const conf = document.getElementById('cps-confirm-pass').value.trim();
       const errEl = document.getElementById('cps-error');
 
       errEl.textContent = '';
-      if (cur !== _getAdminPass()) { errEl.textContent = '❌ Неверный текущий пароль'; return; }
+      if (!(await _verifyPass(cur))) { errEl.textContent = '❌ Неверный текущий пароль'; return; }
       if (np.length < 6)           { errEl.textContent = 'Пароль — минимум 6 символов'; return; }
       if (np !== conf)             { errEl.textContent = 'Пароли не совпадают'; return; }
-      try { localStorage.setItem('bunker_admin_pass', np); } catch (e) {}
-      closeModalBtn('modal-change-pass');
-      setTimeout(() => alert('✅ Пароль изменён!'), 100);
+      const btn = document.getElementById('cps-submit');
+      const orig = btn.innerText; btn.disabled = true; btn.innerText = 'Сохраняю...';
+      try {
+        await window._adminSavePassHash(np);
+        try { localStorage.setItem('bunker_admin_pass', np); } catch (e) {}
+        closeModalBtn('modal-change-pass');
+        setTimeout(() => alert('✅ Пароль изменён!\nОн уже действует на всех устройствах.'), 100);
+      } catch (e) {
+        errEl.textContent = '❌ ' + e.message;
+      } finally { btn.disabled = false; btn.innerText = orig; }
     }
 
     function switchAdminTab(tab) {
@@ -1155,7 +1176,7 @@
     }
 
     ['add-review-photo', 'add-review-video', 'edit-product-image-file', 'feed-image-files'].forEach(id => bindMultiPicker(document.getElementById(id)));
-    window.onload = () => { if (window.Telegram?.WebApp) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); } showAdminLogin(); };
+    window.onload = () => { if (window.Telegram?.WebApp) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); } if (_sessionOk()) setAdminMode(true); else showAdminLogin(); };
   </script>
 
   <!-- FIREBASE & CLOUDINARY -->
@@ -1207,6 +1228,21 @@
     const addDoc = (ref, data) => _sendCmd({ op: 'add', col: ref.path, data });
     const updateDoc = (ref, data) => { const p = ref.path.split('/'); return _sendCmd({ op: 'update', col: p[0], id: p[1], data }); };
     const deleteDoc = (ref) => { const p = ref.path.split('/'); return _sendCmd({ op: 'delete', col: p[0], id: p[1] }); };
+
+    // ---- Проверка/смена пароля админа через базу (settings/admin.passHash) ----
+    // true/false — пароль сверен с базой; undefined — пароля в базе ещё нет или нет связи
+    window._adminVerifyPass = async function(p) {
+      try {
+        const s = await withTimeout(_getDoc(doc(db, 'settings', 'admin')));
+        if (s.exists()) { const h = s.data().passHash; if (h) return (await _shaP('pass:' + p)) === h; }
+      } catch (e) {}
+      return undefined;
+    };
+    window._adminSavePassHash = async function(p) {
+      await _sendCmd({ op: 'update', col: 'settings', id: 'admin', data: { passHash: await _shaP('pass:' + p), updatedAt: Date.now() } });
+      return true;
+    };
+    async function _shaP(t) { const b = new TextEncoder().encode('bunker-salt:' + t); const h = await crypto.subtle.digest('SHA-256', b); return Array.from(new Uint8Array(h)).map(x => x.toString(16).padStart(2, '0')).join(''); }
 
     const CLOUDINARY_CLOUD_NAME = "zelenmkv";
     const CLOUDINARY_UPLOAD_PRESET = "bunker_preset";
@@ -1417,61 +1453,4 @@
       } catch (e) { alert("Ошибка: " + e.message); } finally { btn.innerText = "💾 СОХРАНИТЬ"; btn.disabled = false; }
     };
 
-    window.saveBulkReviewsToDB = async function() {
-      const btn = document.getElementById('btn-save-bulk-review');
-      const blocks = document.querySelectorAll('.bulk-review-block');
-      
-      if (blocks.length === 0) return alert("Добавьте хотя бы один отзыв!");
-
-      btn.innerText = "СОХРАНЕНИЕ..."; btn.disabled = true;
-      let successCount = 0;
-
-      try {
-        for (let block of blocks) {
-          const name = block.querySelector('.bulk-name').value.trim() || "Аноним";
-          const dateVal = block.querySelector('.bulk-date').value;
-          const stars = parseInt(block.querySelector('.bulk-stars').value) || 5;
-          const text = block.querySelector('.bulk-text').value.trim();
-          const fileInput = block.querySelector('.bulk-file');
-          
-          let dateStr = new Date().toLocaleDateString('ru-RU');
-          let timestamp = Date.now();
-          if (dateVal) {
-            const d = new Date(dateVal);
-            timestamp = d.getTime();
-            dateStr = d.toLocaleDateString('ru-RU');
-          }
-
-          let mediaArr = [];
-          if (getPicked(fileInput).length > 0) {
-            btn.innerText = `ЗАГРУЗКА ФАЙЛОВ (${successCount + 1}/${blocks.length})...`;
-            for (let i = 0; i < getPicked(fileInput).length; i++) {
-              mediaArr.push(await uploadFileToCloudinary(getPicked(fileInput)[i]));
-            }
-          }
-
-          btn.innerText = `СОХРАНЕНИЕ (${successCount + 1}/${blocks.length})...`;
-          await addDoc(collection(db, "reviews"), { name, text, stars, media: mediaArr.join(','), date: dateStr, timestamp });
-          successCount++;
-        }
-        
-        alert(`Успешно добавлено отзывов: ${successCount}`); 
-        closeModalBtn('modal-bulk-review'); await loadAllData();
-      } catch (e) { 
-        alert("Ошибка при массовом добавлении: " + e.message); 
-      } finally { 
-        btn.innerText = "💾 СОХРАНИТЬ ВСЕ ОТЗЫВЫ"; btn.disabled = false; 
-      }
-    };
-
-    window.deleteMultipleReviewsFromDB = async function(ids) {
-      try {
-        await Promise.all(ids.map(id => deleteDoc(doc(db, "reviews", id))));
-        await loadAllData();
-      } catch (e) { alert("Ошибка: " + e.message); }
-    };
-
-    loadAllData();
-  </script>
-</body>
-</html>
+    window.saveBulkRevi

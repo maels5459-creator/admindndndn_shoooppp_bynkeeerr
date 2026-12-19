@@ -1182,7 +1182,7 @@
   <!-- FIREBASE & CLOUDINARY -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-    import { initializeFirestore, collection, getDocs, addDoc as _addDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, getDoc as _getDoc, doc, query, orderBy } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+    import { initializeFirestore, collection, getDocs, addDoc as _addDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, getDoc as _getDoc, setDoc as _setDoc, doc, query, orderBy } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyAvBQLQKbfj2xXou5AQnQlDBLu9kIjVe1s",
@@ -1202,32 +1202,65 @@
       new Promise((_, rej) => setTimeout(() => rej(new Error('Firebase не отвечает 15 сек.')), 15000))
     ]);
     
-    // ---- ЗАПИСЬ ЧЕРЕЗ БОТА: админка кладёт подписанную команду в коллекцию cmd,
-    //      бот на компьютере применяет её в базу. Правила Firestore закрыты для всех. ----
-    const _CMD_KEY = ['45b0502cca8b9e1', '54eda39c3a4bfb671'].join('');
-    async function _cmdSign(payload) {
+    // ---- ЗАПИСЬ НАПРЯМУЮ В БАЗУ (Firestore REST под сервисным аккаунтом) ----
+    // Бот и компьютер для сохранения правок НЕ нужны. Удаление — настоящее.
+    const _SA = {
+      client_email: 'firebase-adminsdk-fbsvc@shop-bynker.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7Q3YuRGSqNZfl\nmlH+ve/89IlTJvYlZAFK/bDO/sQjY2mr0fU7cnGB53Dg3ZG+EVBhE/oJP30K7cGI\n+AFC2nEcMGa2ATePvFVyj8c/u88w2z+TA/znlgO5tMdvWhadbXjeR8KJ523lxiTl\nd6rmZ3N9lx83NLSsPaYEnop5GKzBwZwTbFBNKRli2wlXU1FC+pwAuw3r+dDzsQOv\n/fiUfh4i8iXWDTxMADvecPW7F3aSB51eA/7BwVLPFknQQoFVnIKXvb8bdVz/7h6U\nVo2S7/GJGkgwMOPVrjB37iXmSRlkTB2/A6uDVtsHPi4mG8gQPeTdbX/TIBMnrOb3\n09ehj5eVAgMBAAECggEAHAI32a04mj24WarmgzHRBJZluMZt0ANgbyE5MgioePuM\nSVr2sTzJjeq6NyPkwdcwnMiCYCI7F2iexxgDBkcKXnM91ZCiiRDb/e3T2SxDzdSp\nMlnJGLFXHs5TewvwMH04dBSrG/m9tf2YNKscqGgGPd1d2aG8OTviSjQVVY3zfuov\nC+F52CrfUk4mAeXjMj2vSQJfsfnXvaSYEZ9Hlhv9CCe+zlai0EVCfyg24NOojxA3\n6IlasPCm9mGempMCwBGLLOKXkNcQXcVCUI7m6kwA445HfzWiUr0PSzUPj+fMhFgt\nMNPZHVqI/MlgKH9SjLfUBvlSQUokGpxcEBClIqvGoQKBgQDoOlz+mL8nz5jNZ+1X\no8eadUXO8ZWs4TMD8TUVLVONmpN643SWtvRobAZmsDRKJb75T3UrU8VKpowuzHij\nkoDk8/wqrudjAVAWo6AM0fm1ZTiTVNtiSEec4DVeKR0XcpDOEn7DvfBSbvQeMQ9s\nXSh0pz89P3Ebn+McHQCnvm0GIQKBgQDObsjt76dCQ48CIbbk+uCsWQrk/BZ3BLoC\nUzwOcHSK0o80ycBsuqiTkyXQE/STnB2F+Hg3VkME2OOApgBZifvHrQvw7idzdcOJ\n3i14eeavKyToxSGwrszXWEaSjb3UsZqthEknBRaOW7Pk6FYrKTsyQWor+F8jYu0D\nLvQkCq169QKBgQDJ2ZDjKtlcPTFPuLmvp4fjVXOsAIhckBHLp2jAU3mAZ48xDWtV\nZQjjiqG1uAp7OHvaL5pkYpfl3wWR1+A0LS8j0n6oiwZMI+P9CZQgEJK/fI/EX8mg\nj7rPPIKmqY3Dx6zdsW3Frd6piA9f/rytL/vuCUEKd45UuJCq6vqa0wXogQKBgQCO\nWuOBAYUsMv6Jj8paOY96CqVyp0yuornLJK8DnhUgLnfHBWIHGOlra0vmI/zDViMd\n4ey07G2nCBJLAy62kGrqlbDoYrMd8hX4GxjsPdQQ9AWt51OGTeTAlAWGxuwjop5y\nDgmMOPwHC8IQlw/lD7fcvjODQvIIqw2a5mRB/oMHiQKBgBjdMfoH4+de1FYYpKz9\nr1gqKy3oq/TFxlP3pNjym20LtCMSByuWoa7B+LeOcdAulcnt9iIIAYXI+UBmFhHV\n2u0rZhE00iNQqtiPIdyM/Ive+JNGbmibre0AOlLrQxoSJ/C+rAHIzJvafNJopq16\nGrNHQ34DkraCk6JlYk4cZFp2\n-----END PRIVATE KEY-----\n'
+    };
+    const _FS = 'https://firestore.googleapis.com/v1/projects/shop-bynker/databases/(default)/documents';
+    let _saTok = null, _saTokExp = 0;
+    const _b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    async function _saGetToken() {
+      if (_saTok && Date.now() < _saTokExp - 60000) return _saTok;
+      const now = Math.floor(Date.now() / 1000);
       const enc = new TextEncoder();
-      const key = await crypto.subtle.importKey('raw', enc.encode(_CMD_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-      const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
-      return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
+      const head = _b64u(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+      const body = _b64u(enc.encode(JSON.stringify({ iss: _SA.client_email, scope: 'https://www.googleapis.com/auth/datastore', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 })));
+      const pem = _SA.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+      const der = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
+      const key = await crypto.subtle.importKey('pkcs8', der.buffer, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+      const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(head + '.' + body));
+      const jwt = head + '.' + body + '.' + _b64u(sig);
+      const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + encodeURIComponent(jwt) });
+      if (!r.ok) throw new Error('Авторизация сервиса: HTTP ' + r.status + ' ' + (await r.text()).slice(0, 150));
+      const d = await r.json();
+      _saTok = d.access_token; _saTokExp = Date.now() + (d.expires_in || 3600) * 1000;
+      return _saTok;
     }
-    async function _sendCmd(obj) {
-      const payload = JSON.stringify(obj);
-      const sig = await _cmdSign(payload);
-      const ref = await withTimeout(_addDoc(collection(db, 'cmd'), { p: payload, s: sig, ts: Date.now() }));
-      const t0 = Date.now();
-      while (Date.now() - t0 < 15000) {
-        await new Promise(r => setTimeout(r, 600));
-        const snap = await withTimeout(_getDoc(ref));
-        if (!snap.exists()) return;
-        const st = String(snap.data().status || '');
-        if (st.indexOf('error') === 0) throw new Error(st.slice(6) || 'ошибка бота');
-      }
-      throw new Error('Бот не отвечает — проверь, включён ли он на компьютере');
+    function _encVal(v) {
+      if (v === null || v === undefined) return { nullValue: null };
+      if (typeof v === 'string') return { stringValue: v };
+      if (typeof v === 'boolean') return { booleanValue: v };
+      if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+      if (Array.isArray(v)) return { arrayValue: { values: v.map(_encVal) } };
+      if (typeof v === 'object') { const f = {}; for (const k in v) f[k] = _encVal(v[k]); return { mapValue: { fields: f } }; }
+      return { nullValue: null };
     }
-    const addDoc = (ref, data) => _sendCmd({ op: 'add', col: ref.path, data });
-    const updateDoc = (ref, data) => { const p = ref.path.split('/'); return _sendCmd({ op: 'update', col: p[0], id: p[1], data }); };
-    const deleteDoc = (ref) => { const p = ref.path.split('/'); return _sendCmd({ op: 'delete', col: p[0], id: p[1] }); };
+    function _encFields(data) { const f = {}; for (const k in data) f[k] = _encVal(data[k]); return f; }
+    async function _saAdd(ref, data) {
+      const tok = await _saGetToken();
+      const id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const r = await fetch(_FS + '/' + ref.path + '?documentId=' + id, { method: 'POST', headers: { 'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: _encFields(data) }) });
+      if (!r.ok) throw new Error('Запись: HTTP ' + r.status + ' ' + (await r.text()).slice(0, 150));
+      return await r.json();
+    }
+    async function _saUpdate(ref, data) {
+      const tok = await _saGetToken();
+      const mask = Object.keys(data).map(k => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&');
+      const r = await fetch(_FS + '/' + ref.path + '?' + mask, { method: 'PATCH', headers: { 'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: _encFields(data) }) });
+      if (!r.ok) throw new Error('Сохранение: HTTP ' + r.status + ' ' + (await r.text()).slice(0, 150));
+      return await r.json();
+    }
+    async function _saDelete(ref) {
+      const tok = await _saGetToken();
+      const r = await fetch(_FS + '/' + ref.path, { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + tok } });
+      if (!r.ok && r.status !== 404) throw new Error('Удаление: HTTP ' + r.status + ' ' + (await r.text()).slice(0, 150));
+      return true;
+    }
+    const addDoc = (ref, data) => withTimeout(_saAdd(ref, data));
+    const updateDoc = (ref, data) => withTimeout(_saUpdate(ref, data));
+    const deleteDoc = (ref) => withTimeout(_saDelete(ref));
 
     // ---- Проверка/смена пароля админа через базу (settings/admin.passHash) ----
     // true/false — пароль сверен с базой; undefined — пароля в базе ещё нет или нет связи
@@ -1239,7 +1272,7 @@
       return undefined;
     };
     window._adminSavePassHash = async function(p) {
-      await _sendCmd({ op: 'update', col: 'settings', id: 'admin', data: { passHash: await _shaP('pass:' + p), updatedAt: Date.now() } });
+      await withTimeout(_saUpdate(doc(db, 'settings', 'admin'), { passHash: await _shaP('pass:' + p), updatedAt: Date.now() }));
       return true;
     };
     async function _shaP(t) { const b = new TextEncoder().encode('bunker-salt:' + t); const h = await crypto.subtle.digest('SHA-256', b); return Array.from(new Uint8Array(h)).map(x => x.toString(16).padStart(2, '0')).join(''); }
@@ -1302,20 +1335,20 @@
     async function loadAllData() {
       try {
         let catSnap = await getDocs(collection(db, "categories"));
-        let cats = []; catSnap.forEach(d => cats.push({ id: d.id, ...d.data() }));
+        let cats = []; catSnap.forEach(d => { const x = { id: d.id, ...d.data() }; if (!x.deleted) cats.push(x); });
         window.AppState.categories = cats;
 
         let prodSnap = await getDocs(collection(db, "products"));
-        let prods = []; prodSnap.forEach(d => prods.push({ id: d.id, ...d.data() }));
+        let prods = []; prodSnap.forEach(d => { const x = { id: d.id, ...d.data() }; if (!x.deleted) prods.push(x); });
         window.AppState.products = prods;
 
         const revQuery = query(collection(db, "reviews"), orderBy("timestamp", "desc"));
         const revSnap = await getDocs(revQuery);
-        let revs = []; revSnap.forEach(d => revs.push({ id: d.id, ...d.data() }));
+        let revs = []; revSnap.forEach(d => { const x = { id: d.id, ...d.data() }; if (!x.deleted) revs.push(x); });
         window.AppState.reviews = revs;
 
         let feedItems = [];
-        try { const fSnap = await getDocs(query(collection(db, 'feed'), orderBy('timestamp', 'desc'))); fSnap.forEach(d => feedItems.push({ id: d.id, ...d.data() })); } catch (e) { console.warn('feed', e); }
+        try { const fSnap = await getDocs(query(collection(db, 'feed'), orderBy('timestamp', 'desc'))); fSnap.forEach(d => { const x = { id: d.id, ...d.data() }; if (!x.deleted) feedItems.push(x); }); } catch (e) { console.warn('feed', e); }
         window.AppState.feed = feedItems;
 
         window.AppState.selectedProducts = [];
@@ -1379,78 +1412,4 @@
       } catch (e) { alert("Ошибка: " + e.message); } finally { btn.innerText = originalText; btn.disabled = false; }
     };
 
-    window.deleteProductFromDB = async function(id) { try { await deleteDoc(doc(db, "products", id)); await loadAllData(); } catch (e) { alert(e.message); } };
-    window.deleteMultipleProductsFromDB = async function(ids) { try { await Promise.all(ids.map(id => deleteDoc(doc(db, "products", id)))); await loadAllData(); } catch (e) { alert("Ошибка: " + e.message); } };
-
-    window.saveBulkPricesToDB = async function() {
-      const btn = document.getElementById('btn-save-bulk-price'); btn.disabled = true; btn.innerText = "СОХРАНЕНИЕ...";
-      const inputs = document.querySelectorAll('.bulk-price-input');
-      const promises = [];
-      try {
-        inputs.forEach(input => {
-          const id = input.getAttribute('data-id'); const newPriceVal = Number(input.value);
-          const product = window.AppState.products.find(p => p.id === id);
-          if (product) { const updateData = product.isSale ? { newPrice: newPriceVal } : { normalPrice: newPriceVal }; promises.push(updateDoc(doc(db, "products", id), updateData)); }
-        });
-        await Promise.all(promises); alert("Цены обновлены!"); closeModalBtn('modal-bulk-price'); await loadAllData();
-      } catch (e) { alert("Ошибка: " + e.message); } finally { btn.disabled = false; btn.innerText = "💾 СОХРАНИТЬ ВСЕ ЦЕНЫ"; }
-    };
-
-    window.saveCategoryToDB = async function() {
-      const name = document.getElementById('edit-cat-name').value.trim(); let image = document.getElementById('edit-cat-image').value.trim();
-      const fileInput = document.getElementById('edit-cat-image-file');
-      if (!name) return alert("Введите название!");
-      const btn = document.getElementById('btn-save-category'); btn.disabled = true; btn.innerText = "СОХРАНЕНИЕ...";
-      try {
-        if (getPicked(fileInput).length > 0) { btn.innerText = "ЗАГРУЗКА..."; image = await uploadFileToCloudinary(getPicked(fileInput)[0]); btn.innerText = "СОХРАНЕНИЕ..."; }
-        if (window.AppState.currentEditingCategoryId) { await updateDoc(doc(db, "categories", window.AppState.currentEditingCategoryId), { name, image }); } 
-        else { await addDoc(collection(db, "categories"), { name, image }); }
-        closeModalBtn('modal-edit-category'); await loadAllData();
-      } catch (e) { alert("Ошибка: " + e.message); } finally { btn.disabled = false; btn.innerText = "💾 СОХРАНИТЬ"; }
-    };
-
-    window.deleteCategoryFromDB = async function(id) { try { await deleteDoc(doc(db, "categories", id)); await loadAllData(); } catch (e) { alert(e.message); } };
-
-    window.saveReviewToDB = async function() {
-      const name = document.getElementById('add-review-name').value.trim() || "Аноним";
-      const text = document.getElementById('add-review-text').value.trim(); 
-      const stars = parseInt(document.getElementById('add-review-stars').value) || 5;
-      const dateVal = document.getElementById('add-review-date').value;
-      const photoFiles = getPicked(document.getElementById('add-review-photo'));
-      const videoFiles = getPicked(document.getElementById('add-review-video'));
-      const isEdit = window.AppState.currentEditingReviewId !== null;
-
-      let dateStr = new Date().toLocaleDateString('ru-RU');
-      let timestamp = Date.now();
-      if (dateVal) {
-        const d = new Date(dateVal);
-        timestamp = d.getTime();
-        dateStr = d.toLocaleDateString('ru-RU');
-      }
-
-      const btn = document.getElementById('btn-save-review'); btn.innerText = "ЗАГРУЗКА..."; btn.disabled = true;
-      try {
-        let mediaArr = [];
-        if (isEdit) {
-          const oldRev = window.AppState.reviews.find(r => r.id === window.AppState.currentEditingReviewId);
-          if (oldRev.media) mediaArr = oldRev.media.split(',').filter(u => u.trim());
-        }
-        
-        btn.innerText = "ЗАГРУЗКА ФАЙЛОВ...";
-        for (let i = 0; i < photoFiles.length; i++) { mediaArr.push(await uploadFileToCloudinary(photoFiles[i])); }
-        for (let i = 0; i < videoFiles.length; i++) { mediaArr.push(await uploadFileToCloudinary(videoFiles[i])); }
-        
-        const mediaStr = mediaArr.join(',');
-        
-        if (isEdit) {
-          await updateDoc(doc(db, "reviews", window.AppState.currentEditingReviewId), { name, text, stars, media: mediaStr, date: dateStr, timestamp });
-        } else {
-          await addDoc(collection(db, "reviews"), { name, text, stars, media: mediaStr, date: dateStr, timestamp });
-        }
-        
-        alert(isEdit ? "Обновлено!" : "Опубликовано!"); 
-        closeModalBtn('modal-add-review'); await loadAllData();
-      } catch (e) { alert("Ошибка: " + e.message); } finally { btn.innerText = "💾 СОХРАНИТЬ"; btn.disabled = false; }
-    };
-
-    window.saveBulkRevi
+    window.deleteProductFromDB = async function(id) { try { await deleteDoc(doc(db, "products", id)); await loadAllData();

@@ -321,6 +321,12 @@
           <button class="admin-btn sec-btn" onclick="changePassword()">🔑 СМЕНИТЬ ПАРОЛЬ</button>
         </div>
 
+        <div style="background:var(--panel); padding:16px; border-radius:12px; border:1px solid var(--border); margin-top:14px;">
+          <div style="font-size:14px; font-weight:800; color:var(--gold); margin-bottom:6px;">Активные устройства</div>
+          <p style="font-size:12px; color:#aaa; margin-bottom:12px;">Другие устройства, где сейчас открыт вход в админку: место, IP, устройство. Своё текущее устройство здесь не показывается. Заверши лишнее — после этого сразу предложу сменить пароль.</p>
+          <div id="admin-sessions-list" style="font-size:13px; color:#ccc;">Загрузка...</div>
+        </div>
+
         <button class="admin-btn danger" style="margin-top:24px;" onclick="setAdminMode(false)">🚪 Выйти из аккаунта</button>
       </div>
     </div>
@@ -848,7 +854,15 @@
     function _localPass() { try { return localStorage.getItem('bunker_admin_pass') || DEFAULT_ADMIN_PASS; } catch (e) { return DEFAULT_ADMIN_PASS; } }
     function _sessionOk() { try { return localStorage.getItem('bunker_admin_session') === '1'; } catch (e) { return false; } }
     function _sessionSet(v) { try { v ? localStorage.setItem('bunker_admin_session', '1') : localStorage.removeItem('bunker_admin_session'); } catch (e) {} }
-    let _loginFails = 0, _loginLockUntil = 0, _loginBusy = false;
+    // Попытки входа хранятся в localStorage — обновление страницы их НЕ сбрасывает.
+    // 4 неверных попытки → блокировка на 10 минут.
+    const _LOGIN_MAX = 4, _LOCK_MS = 10 * 60 * 1000;
+    function _attGet() { try { const o = JSON.parse(localStorage.getItem('bunker_admin_attempts') || 'null'); return (o && typeof o === 'object') ? { f: o.f || 0, u: o.u || 0 } : { f: 0, u: 0 }; } catch (e) { return { f: 0, u: 0 }; } }
+    function _attSet(o) { try { localStorage.setItem('bunker_admin_attempts', JSON.stringify(o)); } catch (e) {} }
+    function _attClear() { try { localStorage.removeItem('bunker_admin_attempts'); } catch (e) {} }
+    function _sidGet() { try { return localStorage.getItem('bunker_admin_sid') || ''; } catch (e) { return ''; } }
+    function _sidSet(v) { try { v ? localStorage.setItem('bunker_admin_sid', v) : localStorage.removeItem('bunker_admin_sid'); } catch (e) {} }
+    let _loginBusy = false;
 
     async function _sha(t) { const b = new TextEncoder().encode('bunker-salt:' + t); const h = await crypto.subtle.digest('SHA-256', b); return Array.from(new Uint8Array(h)).map(x => x.toString(16).padStart(2, '0')).join(''); }
 
@@ -866,8 +880,13 @@
       if (el) el.textContent = text || '';
     }
 
+    function _attLeft() { const a = _attGet(); return a.u && Date.now() < a.u ? a.u - Date.now() : 0; }
+    function _fmtLeft(ms) { const s = Math.max(0, Math.ceil(ms / 1000)); const m = Math.floor(s / 60), r = s % 60; return m > 0 ? m + ' мин ' + r + ' сек' : r + ' сек'; }
+
     function showAdminLogin() {
-      _loginMsg('');
+      const left = _attLeft();
+      if (left) _loginMsg('Вход заблокирован. Осталось: ' + _fmtLeft(left));
+      else { const a = _attGet(); _loginMsg(a.f ? 'Неудачных попыток входа: ' + a.f + ' из ' + _LOGIN_MAX : ''); }
       const li = document.getElementById('admin-login-field');
       const pi = document.getElementById('admin-pass-field');
       if (li) li.value = '';
@@ -878,10 +897,12 @@
 
     async function checkAdminLogin() {
       if (_loginBusy) return;
-      if (Date.now() < _loginLockUntil) {
-        _loginMsg("Слишком много попыток. Подождите " + Math.ceil((_loginLockUntil - Date.now()) / 1000) + " сек.");
+      let att = _attGet();
+      if (att.u && Date.now() < att.u) {
+        _loginMsg("Слишком много попыток. Вход заблокирован. Осталось: " + _fmtLeft(att.u - Date.now()));
         return;
       }
+      if (att.u && Date.now() >= att.u) { att = { f: 0, u: 0 }; _attSet(att); }
       const li = document.getElementById('admin-login-field');
       const pi = document.getElementById('admin-pass-field');
       const login = (li.value || '').trim();
@@ -891,22 +912,28 @@
       _loginBusy = true;
       try {
         if (login === ADMIN_LOGIN && await _verifyPass(pass)) {
-          _loginFails = 0; _loginLockUntil = 0;
+          _attClear();
           _loginMsg('');
           li.value = ''; pi.value = '';
+          // регистрируем устройство в списке активных сессий
+          try {
+            if (window._sessStart) { const sid = await window._sessStart(); if (sid) _sidSet(sid); }
+          } catch (e) {}
           _sessionSet(true);
           setAdminMode(true);
           return;
         }
-        _loginFails++;
+        att = _attGet();
+        att.f = (att.f || 0) + 1;
         pi.value = '';
-        if (_loginFails >= 5) {
-          _loginFails = 0;
-          _loginLockUntil = Date.now() + 30000;
-          _loginMsg("Слишком много попыток. Подождите 30 секунд.");
+        if (att.f >= _LOGIN_MAX) {
+          att.u = Date.now() + _LOCK_MS;
+          _attSet(att);
+          _loginMsg("Неверный логин или пароль. Вход заблокирован на 10 минут.");
           return;
         }
-        _loginMsg("Неверный логин или пароль (" + _loginFails + "/5)");
+        _attSet(att);
+        _loginMsg("Неверный логин или пароль (" + att.f + "/" + _LOGIN_MAX + ")");
         li.focus();
       } finally {
         _loginBusy = false;
@@ -918,7 +945,12 @@
     function setAdminMode(isAdmin) {
       State.isAdmin = isAdmin;
       if (isAdmin) { closeModalBtn('modal-admin-login'); switchView('view-admin'); }
-      else { _sessionSet(false); switchView('view-main'); showAdminLogin(); }
+      else {
+        const sid = _sidGet();
+        if (sid && window._sessKill) { try { window._sessKill(sid).catch(() => {}); } catch (e) {} }
+        _sidSet(null);
+        _sessionSet(false); switchView('view-main'); showAdminLogin();
+      }
       renderMainScreen(); if (window.renderFeed) renderFeed();
     }
 
@@ -954,11 +986,77 @@
       } finally { btn.disabled = false; btn.innerText = orig; }
     }
 
+    /* ---------- АКТИВНЫЕ УСТРОЙСТВА ---------- */
+    let _sessionsCache = [];
+    function _fmtSeen(ms) { try { return ms ? new Date(ms).toLocaleString('ru-RU') : '—'; } catch (e) { return '—'; } }
+
+    async function loadSessions() {
+      const box = document.getElementById('admin-sessions-list');
+      if (!box) return;
+      box.innerHTML = 'Загрузка...';
+      try {
+        _sessionsCache = await window._sessList();
+        renderSessions();
+      } catch (e) {
+        box.innerHTML = '<div style="color:#f87171;">Не удалось загрузить устройства: ' + esc(e.message || e) + '</div>';
+      }
+    }
+
+    function renderSessions() {
+      const box = document.getElementById('admin-sessions-list');
+      if (!box) return;
+      const me = _sidGet();
+      // Своё текущее устройство в списке не показываем (даже если сменился IP/VPN).
+      const list = _sessionsCache.filter(s => !me || s.id !== me);
+      if (!list.length) {
+        box.innerHTML = '<div style="color:#888;">Других активных устройств нет.</div>';
+        return;
+      }
+      box.innerHTML = list.map(s => {
+        const dev = esc(s.device || 'устройство не определено');
+        const place = esc(s.place || 'не определено');
+        const ip = esc(s.ip || 'не определён');
+        const seen = esc(_fmtSeen(s.lastSeen));
+        return `<div style="background:#151515; border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:10px;">
+          <div style="font-weight:800; color:#fff; margin-bottom:6px;">${dev}</div>
+          <div style="color:#bbb; margin-bottom:3px;">📍 ${place}</div>
+          <div style="color:#bbb; margin-bottom:3px;">🌐 IP: ${ip}</div>
+          <div style="color:#888; font-size:11px; margin-bottom:10px;">Активность: ${seen}</div>
+          <button class="admin-action-btn delete" style="width:100%; padding:9px; font-size:12px;" onclick="terminateSession('${esc(s.id)}')">Завершить устройство</button>
+        </div>`;
+      }).join('');
+    }
+
+    async function terminateSession(id) {
+      const mine = id === _sidGet();
+      const q = mine
+        ? 'Завершить это устройство?\nПосле этого придётся войти заново.'
+        : 'Завершить это устройство?\nОно сразу выйдет из админки.';
+      if (!confirm(q)) return;
+      try {
+        await window._sessKill(id);
+      } catch (e) {
+        alert('Не удалось завершить устройство: ' + (e.message || e));
+        return;
+      }
+      if (mine) {
+        _sidSet(null);
+        _sessionSet(false);
+        setAdminMode(false);
+        _loginMsg('Устройство завершено. Войдите снова и смените пароль.');
+        return;
+      }
+      _sessionsCache = _sessionsCache.filter(s => s.id !== id);
+      renderSessions();
+      if (confirm('✅ Устройство завершено.\nСменить пароль сейчас?')) changePassword();
+    }
+
     function switchAdminTab(tab) {
       document.querySelectorAll('.admin-tab-content').forEach(el => el.style.display = 'none');
       document.querySelectorAll('.admin-tab').forEach(el => el.classList.remove('active'));
       document.getElementById('admin-tab-' + tab).style.display = 'block';
       document.getElementById('tab-btn-' + tab).classList.add('active');
+      if (tab === 'security') loadSessions();
     }
 
     function toggleProductSelection(id) {
@@ -1176,7 +1274,49 @@
     }
 
     ['add-review-photo', 'add-review-video', 'edit-product-image-file', 'feed-image-files'].forEach(id => bindMultiPicker(document.getElementById(id)));
-    window.onload = () => { if (window.Telegram?.WebApp) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); } if (_sessionOk()) setAdminMode(true); else showAdminLogin(); };
+    let _sessTickBusy = false, _lastTouch = 0;
+    async function _sessionAlive() {
+      if (!_sessionOk()) return false;
+      const sid = _sidGet();
+      if (!sid) return true; // старая сессия без id — создадим запись ниже
+      const res = await window._sessCheck(sid);
+      if (res === null) { _sidSet(null); _sessionSet(false); return false; }
+      return true; // документ есть или временная ошибка сети
+    }
+    async function _sessionTick() {
+      if (_sessTickBusy || !State.isAdmin || !_sessionOk()) return;
+      const sid = _sidGet();
+      if (!sid) return;
+      _sessTickBusy = true;
+      try {
+        const res = await window._sessCheck(sid);
+        if (res === null) {
+          _sidSet(null); _sessionSet(false);
+          setAdminMode(false);
+          _loginMsg('Сессия завершена на другом устройстве. Войдите снова.');
+          return;
+        }
+        if (res && Date.now() - _lastTouch > 60000) {
+          _lastTouch = Date.now();
+          window._sessTouch(sid);
+        }
+      } catch (e) {} finally { _sessTickBusy = false; }
+    }
+    async function _sessionInit() {
+      if (!_sessionOk()) { showAdminLogin(); return; }
+      const ok = await _sessionAlive();
+      if (!ok) {
+        setAdminMode(false);
+        _loginMsg('Сессия завершена на другом устройстве. Войдите снова.');
+        return;
+      }
+      if (!_sidGet()) {
+        try { const sid = await window._sessStart(); if (sid) _sidSet(sid); } catch (e) {}
+      }
+      setAdminMode(true);
+      _sessionTick();
+    }
+    window.onload = () => { if (window.Telegram?.WebApp) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); } _sessionInit(); setInterval(_sessionTick, 30000); document.addEventListener('visibilitychange', () => { if (!document.hidden) _sessionTick(); }); };
   </script>
 
   <!-- FIREBASE & CLOUDINARY -->
@@ -1248,7 +1388,7 @@
     async function _saUpdate(ref, data) {
       const tok = await _saGetToken();
       const mask = Object.keys(data).map(k => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&');
-      const r = await fetch(_FS + '/' + ref.path + '?' + mask, { method: 'PATCH', headers: { 'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: _encFields(data) }) });
+      const r = await fetch(_FS + '/' + ref.path + '?' + mask + '&currentDocument.exists=true', { method: 'PATCH', headers: { 'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: _encFields(data) }) });
       if (!r.ok) throw new Error('Сохранение: HTTP ' + r.status + ' ' + (await r.text()).slice(0, 150));
       return await r.json();
     }
@@ -1261,6 +1401,100 @@
     const addDoc = (ref, data) => withTimeout(_saAdd(ref, data));
     const updateDoc = (ref, data) => withTimeout(_saUpdate(ref, data));
     const deleteDoc = (ref) => withTimeout(_saDelete(ref));
+
+    // ---- АКТИВНЫЕ УСТРОЙСТВА (сессии в коллекции sessions, читается/пишется только через сервисный аккаунт) ----
+    function _decVal(v) {
+      if (v === null || typeof v !== 'object') return v;
+      if ('stringValue' in v) return v.stringValue;
+      if ('integerValue' in v) return Number(v.integerValue);
+      if ('doubleValue' in v) return v.doubleValue;
+      if ('booleanValue' in v) return v.booleanValue;
+      if ('nullValue' in v) return null;
+      if ('timestampValue' in v) return v.timestampValue;
+      if ('arrayValue' in v) return (v.arrayValue.values || []).map(_decVal);
+      if ('mapValue' in v) { const o = {}; for (const k in (v.mapValue.fields || {})) o[k] = _decVal(v.mapValue.fields[k]); return o; }
+      return null;
+    }
+    function _normDoc(doc) {
+      const o = { id: doc.name.split('/').pop() };
+      for (const k in (doc.fields || {})) o[k] = _decVal(doc.fields[k]);
+      return o;
+    }
+    async function _saList(col) {
+      const tok = await _saGetToken();
+      const out = []; let page = null;
+      do {
+        const url = _FS + '/' + col + '?pageSize=200' + (page ? '&pageToken=' + encodeURIComponent(page) : '');
+        const r = await fetch(url, { headers: { 'Authorization': 'Bearer ' + tok } });
+        if (!r.ok) throw new Error('Список: HTTP ' + r.status);
+        const d = await r.json();
+        for (const doc of (d.documents || [])) out.push(_normDoc(doc));
+        page = d.nextPageToken || null;
+      } while (page);
+      return out;
+    }
+    function _devInfo() {
+      const ua = navigator.userAgent || '';
+      let os = 'другая ОС';
+      if (/Android/i.test(ua)) os = 'Android';
+      else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+      else if (/Windows/i.test(ua)) os = 'Windows';
+      else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+      else if (/Linux/i.test(ua)) os = 'Linux';
+      let br = 'браузер';
+      if (/Edg\//.test(ua)) br = 'Edge';
+      else if (/OPR\/|Opera/.test(ua)) br = 'Opera';
+      else if (/YaBrowser\//.test(ua)) br = 'Яндекс.Браузер';
+      else if (/Chrome\//.test(ua)) br = 'Chrome';
+      else if (/Firefox\//.test(ua)) br = 'Firefox';
+      else if (/Safari\//.test(ua)) br = 'Safari';
+      const kind = /Mobile|Android|iPhone|iPad/i.test(ua) ? '📱 телефон' : '💻 компьютер';
+      return kind + ' · ' + os + ' · ' + br;
+    }
+    window._sessStart = async function() {
+      let ip = '', place = '';
+      try {
+        const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 7000);
+        const g = await fetch('https://ipwho.is/', { signal: ctl.signal });
+        clearTimeout(tm);
+        const d = await g.json();
+        if (d && d.success !== false) {
+          ip = d.ip || '';
+          place = [d.city, d.region, d.country].filter(Boolean).join(', ');
+        }
+      } catch (e) {}
+      const d = await _saAdd(collection(db, 'sessions'), {
+        device: _devInfo(),
+        ua: (navigator.userAgent || '').slice(0, 300),
+        ip: ip || 'не определён',
+        place: place || 'не определено',
+        created: Date.now(),
+        lastSeen: Date.now()
+      });
+      return (d && d.name) ? d.name.split('/').pop() : null;
+    };
+    window._sessCheck = async function(id) {
+      if (!id) return null;
+      try {
+        const tok = await _saGetToken();
+        const r = await fetch(_FS + '/sessions/' + encodeURIComponent(id), { headers: { 'Authorization': 'Bearer ' + tok } });
+        if (r.status === 404) return null;       // сессия завершена
+        if (!r.ok) return undefined;             // временная ошибка — не выкидываем
+        return _normDoc(await r.json());
+      } catch (e) { return undefined; }
+    };
+    window._sessTouch = async function(id) {
+      try { await _saUpdate(doc(db, 'sessions', id), { lastSeen: Date.now() }); } catch (e) {}
+    };
+    window._sessList = async function() {
+      const all = await _saList('sessions');
+      all.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+      return all;
+    };
+    window._sessKill = async function(id) {
+      await _saDelete(doc(db, 'sessions', id));
+      return true;
+    };
 
     // ---- Проверка/смена пароля админа через базу (settings/admin.passHash) ----
     // true/false — пароль сверен с базой; undefined — пароля в базе ещё нет или нет связи
@@ -1412,4 +1646,135 @@
       } catch (e) { alert("Ошибка: " + e.message); } finally { btn.innerText = originalText; btn.disabled = false; }
     };
 
-    window.deleteProductFromDB = async function(id) { try { await deleteDoc(doc(db, "products", id)); await loadAllData();
+    window.deleteProductFromDB = async function(id) { try { await deleteDoc(doc(db, "products", id)); await loadAllData(); } catch (e) { alert(e.message); } };
+    window.deleteMultipleProductsFromDB = async function(ids) { try { await Promise.all(ids.map(id => deleteDoc(doc(db, "products", id)))); await loadAllData(); } catch (e) { alert("Ошибка: " + e.message); } };
+
+    window.saveBulkPricesToDB = async function() {
+      const btn = document.getElementById('btn-save-bulk-price'); btn.disabled = true; btn.innerText = "СОХРАНЕНИЕ...";
+      const inputs = document.querySelectorAll('.bulk-price-input');
+      const promises = [];
+      try {
+        inputs.forEach(input => {
+          const id = input.getAttribute('data-id'); const newPriceVal = Number(input.value);
+          const product = window.AppState.products.find(p => p.id === id);
+          if (product) { const updateData = product.isSale ? { newPrice: newPriceVal } : { normalPrice: newPriceVal }; promises.push(updateDoc(doc(db, "products", id), updateData)); }
+        });
+        await Promise.all(promises); alert("Цены обновлены!"); closeModalBtn('modal-bulk-price'); await loadAllData();
+      } catch (e) { alert("Ошибка: " + e.message); } finally { btn.disabled = false; btn.innerText = "💾 СОХРАНИТЬ ВСЕ ЦЕНЫ"; }
+    };
+
+    window.saveCategoryToDB = async function() {
+      const name = document.getElementById('edit-cat-name').value.trim(); let image = document.getElementById('edit-cat-image').value.trim();
+      const fileInput = document.getElementById('edit-cat-image-file');
+      if (!name) return alert("Введите название!");
+      const btn = document.getElementById('btn-save-category'); btn.disabled = true; btn.innerText = "СОХРАНЕНИЕ...";
+      try {
+        if (getPicked(fileInput).length > 0) { btn.innerText = "ЗАГРУЗКА..."; image = await uploadFileToCloudinary(getPicked(fileInput)[0]); btn.innerText = "СОХРАНЕНИЕ..."; }
+        if (window.AppState.currentEditingCategoryId) { await updateDoc(doc(db, "categories", window.AppState.currentEditingCategoryId), { name, image }); } 
+        else { await addDoc(collection(db, "categories"), { name, image }); }
+        closeModalBtn('modal-edit-category'); await loadAllData();
+      } catch (e) { alert("Ошибка: " + e.message); } finally { btn.disabled = false; btn.innerText = "💾 СОХРАНИТЬ"; }
+    };
+
+    window.deleteCategoryFromDB = async function(id) { try { await deleteDoc(doc(db, "categories", id)); await loadAllData(); } catch (e) { alert(e.message); } };
+
+    window.saveReviewToDB = async function() {
+      const name = document.getElementById('add-review-name').value.trim() || "Аноним";
+      const text = document.getElementById('add-review-text').value.trim(); 
+      const stars = parseInt(document.getElementById('add-review-stars').value) || 5;
+      const dateVal = document.getElementById('add-review-date').value;
+      const photoFiles = getPicked(document.getElementById('add-review-photo'));
+      const videoFiles = getPicked(document.getElementById('add-review-video'));
+      const isEdit = window.AppState.currentEditingReviewId !== null;
+
+      let dateStr = new Date().toLocaleDateString('ru-RU');
+      let timestamp = Date.now();
+      if (dateVal) {
+        const d = new Date(dateVal);
+        timestamp = d.getTime();
+        dateStr = d.toLocaleDateString('ru-RU');
+      }
+
+      const btn = document.getElementById('btn-save-review'); btn.innerText = "ЗАГРУЗКА..."; btn.disabled = true;
+      try {
+        let mediaArr = [];
+        if (isEdit) {
+          const oldRev = window.AppState.reviews.find(r => r.id === window.AppState.currentEditingReviewId);
+          if (oldRev.media) mediaArr = oldRev.media.split(',').filter(u => u.trim());
+        }
+        
+        btn.innerText = "ЗАГРУЗКА ФАЙЛОВ...";
+        for (let i = 0; i < photoFiles.length; i++) { mediaArr.push(await uploadFileToCloudinary(photoFiles[i])); }
+        for (let i = 0; i < videoFiles.length; i++) { mediaArr.push(await uploadFileToCloudinary(videoFiles[i])); }
+        
+        const mediaStr = mediaArr.join(',');
+        
+        if (isEdit) {
+          await updateDoc(doc(db, "reviews", window.AppState.currentEditingReviewId), { name, text, stars, media: mediaStr, date: dateStr, timestamp });
+        } else {
+          await addDoc(collection(db, "reviews"), { name, text, stars, media: mediaStr, date: dateStr, timestamp });
+        }
+        
+        alert(isEdit ? "Обновлено!" : "Опубликовано!"); 
+        closeModalBtn('modal-add-review'); await loadAllData();
+      } catch (e) { alert("Ошибка: " + e.message); } finally { btn.innerText = "💾 СОХРАНИТЬ"; btn.disabled = false; }
+    };
+
+    window.saveBulkReviewsToDB = async function() {
+      const btn = document.getElementById('btn-save-bulk-review');
+      const blocks = document.querySelectorAll('.bulk-review-block');
+      
+      if (blocks.length === 0) return alert("Добавьте хотя бы один отзыв!");
+
+      btn.innerText = "СОХРАНЕНИЕ..."; btn.disabled = true;
+      let successCount = 0;
+
+      try {
+        for (let block of blocks) {
+          const name = block.querySelector('.bulk-name').value.trim() || "Аноним";
+          const dateVal = block.querySelector('.bulk-date').value;
+          const stars = parseInt(block.querySelector('.bulk-stars').value) || 5;
+          const text = block.querySelector('.bulk-text').value.trim();
+          const fileInput = block.querySelector('.bulk-file');
+          
+          let dateStr = new Date().toLocaleDateString('ru-RU');
+          let timestamp = Date.now();
+          if (dateVal) {
+            const d = new Date(dateVal);
+            timestamp = d.getTime();
+            dateStr = d.toLocaleDateString('ru-RU');
+          }
+
+          let mediaArr = [];
+          if (getPicked(fileInput).length > 0) {
+            btn.innerText = `ЗАГРУЗКА ФАЙЛОВ (${successCount + 1}/${blocks.length})...`;
+            for (let i = 0; i < getPicked(fileInput).length; i++) {
+              mediaArr.push(await uploadFileToCloudinary(getPicked(fileInput)[i]));
+            }
+          }
+
+          btn.innerText = `СОХРАНЕНИЕ (${successCount + 1}/${blocks.length})...`;
+          await addDoc(collection(db, "reviews"), { name, text, stars, media: mediaArr.join(','), date: dateStr, timestamp });
+          successCount++;
+        }
+        
+        alert(`Успешно добавлено отзывов: ${successCount}`); 
+        closeModalBtn('modal-bulk-review'); await loadAllData();
+      } catch (e) { 
+        alert("Ошибка при массовом добавлении: " + e.message); 
+      } finally { 
+        btn.innerText = "💾 СОХРАНИТЬ ВСЕ ОТЗЫВЫ"; btn.disabled = false; 
+      }
+    };
+
+    window.deleteMultipleReviewsFromDB = async function(ids) {
+      try {
+        await Promise.all(ids.map(id => deleteDoc(doc(db, "reviews", id))));
+        await loadAllData();
+      } catch (e) { alert("Ошибка: " + e.message); }
+    };
+
+    loadAllData();
+  </script>
+</body>
+</html>
